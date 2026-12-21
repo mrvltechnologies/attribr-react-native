@@ -7,7 +7,11 @@ export {
   trackEvent,
   trackRevenue,
   attributeInstall,
+  deleteAllData,
+  flushQueue,
+  getQueueStats,
 } from './client';
+export type { FlushResult } from './client';
 
 export type {
   AttribrConfig,
@@ -22,5 +26,8 @@ export type {
   TrackResult,
   TrackRevenueInput,
 } from './types';
+
+export type { AttribrStorage } from './storage';
+export type { QueueOptions, QueueStats } from './queue';
 
 export { DeviceHashUnavailableError, isValidDeviceHash } from './deviceHash';

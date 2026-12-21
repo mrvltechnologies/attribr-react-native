@@ -92,6 +92,11 @@ trackLaunch(options?: TrackLaunchOptions): Promise<TrackResult>;
 trackEvent(event: TrackEventInput): Promise<TrackResult>;
 trackRevenue(event: TrackRevenueInput): Promise<TrackResult>;
 attributeInstall(input: AttributeInstallInput): Promise<TrackResult>;
+
+// Added (opt-in durable delivery + erasure) — see "Durable delivery":
+deleteAllData(): Promise<TrackResult>;
+flushQueue(): Promise<{ sent: number; remaining: number }>;
+getQueueStats(): Promise<QueueStats | null>;
 ```
 
 Every tracking call returns a `TrackResult` and **never throws** — matching
@@ -110,6 +115,91 @@ interface TrackResult {
 
 Full type definitions are in `src/types.ts`. See `examples/basic-usage.ts`
 for a worked example of every method.
+
+## Durable delivery (opt-in) — read this before relying on counts
+
+**Default behaviour is best-effort.** Without a `storage` adapter, every
+tracking call makes exactly one request and returns the result. If the
+network is down, the request fails and **nothing is retried or saved**; if the
+app process is killed while a request is in flight, that event is **lost**.
+Users on poor connectivity will therefore be under-counted unless you either
+inject storage (below) or retry the returned `TrackResult` yourself.
+
+To make delivery durable, inject any AsyncStorage-compatible adapter. The
+package takes **no dependency** on a storage library:
+
+```ts
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+Attribr.initialize({
+  apiKey, appId,
+  storage: AsyncStorage,          // opt-in
+  queue: { maxItems: 100, maxAgeMs: 7 * 24 * 3600 * 1000, maxAttempts: 8 }, // all optional
+});
+```
+
+MMKV needs a small adapter:
+
+```ts
+const storage = {
+  getItem: (k: string) => mmkv.getString(k) ?? null,
+  setItem: (k: string, v: string) => mmkv.set(k, v),
+  removeItem: (k: string) => mmkv.delete(k),
+};
+```
+
+What it does:
+
+- **Write-ahead.** The request is persisted *before* it is sent and removed
+  only when the server acknowledges it (or permanently rejects it with a
+  non-retryable 4xx). Process death between send and acknowledgement leaves
+  it on disk.
+- **Recovery.** `initialize()` loads persisted requests. They are sent when
+  consent is granted (`setConsent('granted')`), when the app returns to the
+  foreground (if `react-native`'s `AppState` is available; disable with
+  `queue.flushOnForeground: false`), from an in-process backoff timer, or on
+  `flushQueue()`. **Consent is held in memory only** — call
+  `setConsent('granted')` after launch from your own stored decision, as today.
+- **Bounded.** At most `maxItems` pending requests (oldest evicted first),
+  older than `maxAgeMs` discarded, `maxAttempts` budget for server-side 5xx/
+  408/429 failures. Offline failures (no HTTP response) do **not** consume the
+  attempt budget; they are bounded by age. Backoff is exponential with jitter.
+  `getQueueStats()` reports pending and dropped counts.
+- **Consent.** Nothing is persisted or sent while consent is not `granted`;
+  the check is repeated at the moment of dispatch. `setConsent('revoked')`
+  purges every persisted tracking request. A request already on the wire when
+  consent is withdrawn cannot be recalled.
+- **What is stored:** request path, `app_id`, the SHA-256 `device_hash` and
+  the event fields. API keys are never persisted. Do not put PII in event
+  `metadata` — it would be written to device storage.
+
+Result shape: `TrackResult.queued === true` means "not yet acknowledged but
+saved for retry" (`ok` is `false`); `eventId` is the request's stable retry
+identity (generated once, unchanged across retries and restarts).
+
+### Which calls are retried, and duplicates
+
+The server (`attribr-track`, `attribr-revenue`) accepts **no idempotency key**
+for events, so `eventId` is a client-side identity (it dedupes the local queue
+and is stable across retries; it is not sent). Safety of replay therefore
+depends on the call:
+
+| Call | Persisted/retried | Why |
+|---|---|---|
+| `trackRevenue` | yes | Server dedupes on `(app_id, transaction_id)` — replay is safe. |
+| `attributeInstall` | yes | Keyed per device/app; the same code+source is also deduped locally while pending. |
+| `trackLaunch` | yes | The first launch is idempotent per `(app_id, device_hash)`. A *returning* launch replayed after a lost acknowledgement increments `launch_count` once more (small over-count; never an under-count). |
+| `trackEvent` | **no** (opt in with `queue.retryCustomEvents: true`) | Not idempotent server-side: a retry after a lost acknowledgement creates a duplicate custom-event row. |
+
+### Erasure — `deleteAllData()`
+
+`deleteAllData()` calls `attribr-delete-user-data` (same endpoint as the native
+SDKs), is **not** consent-gated, and discards locally queued tracking requests
+first. With storage injected, an unacknowledged erasure request is persisted
+(exempt from eviction and expiry) and retried — even if consent is never
+granted again. The server allows 10 delete requests per device per 24 h. Call
+`setConsent('revoked')` as well if tracking should stop; otherwise later
+tracking calls will create data again.
 
 ### `trackEvent()` — backend-supported as of 2026-08-29
 
