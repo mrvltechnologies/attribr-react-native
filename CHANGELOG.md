@@ -1,5 +1,24 @@
 # @mrvltechnologies/attribr-react-native — Changelog
 
+## Unreleased — opt-in durable delivery + deleteAllData (audit A12)
+
+Backwards compatible: with no `storage` option behaviour is unchanged
+(best-effort, one request, nothing persisted) apart from the dispatch-time
+consent check below.
+
+- New opt-in `storage` adapter (AsyncStorage-compatible; no dependency added)
+  enabling a bounded, persisted, write-ahead retry queue with jittered
+  backoff, recovery on `initialize()`/consent grant/foreground/`flushQueue()`,
+  consent re-checked at dispatch and purge on withdrawal.
+- `TrackResult` gains optional `queued` / `eventId`.
+- New exports: `deleteAllData()` (calls `attribr-delete-user-data`, not
+  consent-gated, queued-and-retried when storage is injected), `flushQueue()`,
+  `getQueueStats()`.
+- Consent is now enforced at the transport boundary (after async device-hash
+  resolution), not only at method entry.
+- README: explicit best-effort warning and per-call retry/duplicate table.
+- No version bump, tag or publish in this change.
+
 ## 0.2.3 — 2026-08-31 — public release preparation
 
 Preparing for public npm + public GitHub release, matching the model

@@ -8,6 +8,9 @@
  * KonnectBusiness, KonnectbyMRVL, and campus-fellowship-rn.
  */
 
+import type { AttribrStorage } from './storage';
+import type { QueueOptions } from './queue';
+
 export type ConsentState = 'unknown' | 'granted' | 'revoked';
 
 export type Platform = 'ios' | 'android' | 'web';
@@ -48,6 +51,16 @@ export interface AttribrConfig {
    * cannot do, and why a raw device identifier is never sent.
    */
   getDeviceHash?: () => Promise<string>;
+  /**
+   * OPT-IN durable delivery. Inject any AsyncStorage-compatible adapter to
+   * persist launch / revenue / attribution requests before they are sent and
+   * retry them after network failure or process death. Omit it and delivery
+   * stays best-effort: one request, result returned, nothing persisted.
+   * See README "Durable delivery".
+   */
+  storage?: AttribrStorage;
+  /** Tuning for the durable queue. Ignored unless `storage` is set. */
+  queue?: QueueOptions;
 }
 
 export interface TrackLaunchOptions {
@@ -110,6 +123,14 @@ export interface AttributeInstallInput {
  */
 export interface TrackResult {
   ok: boolean;
+  /**
+   * Durable queue only (when `storage` was injected): true = the request is
+   * persisted and will be retried; `ok: false` then means "not yet
+   * acknowledged", not "lost".
+   */
+  queued?: boolean;
+  /** Durable queue only: stable retry identity of the persisted request. */
+  eventId?: string;
   skipped?: boolean;
   reason?: string;
   status?: number;
